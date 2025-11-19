@@ -29,8 +29,27 @@ local query_bbt = [[
     citationkey
 ]]
 
-local function get_query_items(collection)
-  if collection == nil then
+local function get_query_items(collection, library_type)
+  local filter_condition = {}
+
+  if collection then
+    filter_condition.collection = "collectionName = '" .. collection .. "'"
+    if not library_type then
+      filter_condition.full_condition = 'WHERE ' .. filter_condition.collection
+    end
+  end
+  if library_type then
+    filter_condition.library_type = [[INNER JOIN libraries ON libraries.libraryID = items.libraryID
+      WHERE type = ']] .. library_type .. [['
+    ]]
+    if collection then
+      filter_condition.full_condition = filter_condition.library_type .. ' AND ' .. filter_condition.collection
+    else
+      filter_condition.full_condition = filter_condition.library_type
+    end
+  end
+
+  if filter_condition.full_condition == nil then
     return [[
         SELECT
           DISTINCT items.key, items.itemID,
@@ -75,12 +94,9 @@ local function get_query_items(collection)
           INNER JOIN fields ON fields.fieldID = parentItemData.fieldID
           INNER JOIN itemTypes ON itemTypes.itemTypeID = items.itemTypeID
           LEFT JOIN itemAttachments ON items.itemID = itemAttachments.parentItemID AND itemAttachments.contentType = 'application/pdf'
-          WHERE
-            collectionName = ']] .. collection .. [['
-    ]]
+          ]] .. filter_condition.full_condition
   end
 end
-
 
 local query_creators = [[
     SELECT
@@ -97,10 +113,10 @@ local query_creators = [[
       INNER JOIN creatorTypes ON itemCreators.creatorTypeID = creatorTypes.creatorTypeID
     ]]
 
-function M.get_items(collection)
+function M.get_items(collection, library_type)
   local items = {}
   local raw_items = {}
-  local query_items = get_query_items(collection)
+  local query_items = get_query_items(collection, library_type)
   local sql_items = M.db:eval(query_items)
   local sql_creators = M.db:eval(query_creators)
   local sql_bbt = M.bbt:eval(query_bbt)

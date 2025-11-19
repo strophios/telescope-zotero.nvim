@@ -19,6 +19,7 @@ local M = {}
 ---@field picker Zotero.Picker.Configuration Configuration for the picker
 ---@field ft Zotero.FileType[] Table with filetype configuration
 ---@field collection string? Table with filetype configuration
+---@field library_type string?
 
 ---@class Zotero.Picker.Configuration
 ---@field with_icons boolean Whether the picker uses NerdFont icons
@@ -40,6 +41,7 @@ local default_opts = {
   zotero_storage_path = '~/Zotero/storage',
   pdf_opener = nil,
   collection = nil,
+  library_type = nil,
   picker = {
     with_icons = true,
     hlgroups = {
@@ -129,7 +131,10 @@ local function open_url(url, filetype)
   local open_cmd
   if filetype == 'pdf' and M.config.pdf_opener then
     -- Use the custom PDF opener if specified
-    vim.notify('[zotero] Opening PDF with: ' .. M.config.pdf_opener .. ' ' .. vim.fn.shellescape(url), vim.log.levels.INFO)
+    vim.notify(
+      '[zotero] Opening PDF with: ' .. M.config.pdf_opener .. ' ' .. vim.fn.shellescape(url),
+      vim.log.levels.INFO
+    )
     vim.fn.jobstart({ M.config.pdf_opener, url }, { detach = true })
   elseif vim.fn.has 'win32' == 1 then
     open_cmd = 'start'
@@ -211,10 +216,10 @@ end
 
 ---Gets items from database
 ---@return table items Zotero bilbiography item
-local get_items = function(collection)
+local get_items = function(collection, library_type)
   local success = database.connect(M.config)
   if success then
-    return database.get_items(collection)
+    return database.get_items(collection, library_type)
   else
     return {}
   end
@@ -349,7 +354,7 @@ M.picker = function(opts)
     .new(opts, {
       prompt_title = 'Zotero library',
       finder = finders.new_table {
-        results = get_items(M.config.collection),
+        results = get_items(M.config.collection, M.config.library_type),
         entry_maker = make_entry,
       },
       sorter = conf.generic_sorter(opts),
