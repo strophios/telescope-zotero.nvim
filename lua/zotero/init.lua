@@ -7,11 +7,14 @@ local action_state = require 'telescope.actions.state'
 local actions = require 'telescope.actions'
 
 local bib = require 'zotero.bib'
-local database = require 'zotero.database'
+-- local database = require 'zotero.database'
+
+local conform = require 'conform'
 
 local M = {}
 
 ---@class Zotero.Configuration
+---@field library string File path to Zotero library as CSL JSON
 ---@field zotero_db_path string File path to Zotero SQLite database
 ---@field better_bibtex_db_path string File path to BetterBibTeX SQLite database
 ---@field zotero_storage_path string File path to Zotero's Storage directory
@@ -36,6 +39,7 @@ local M = {}
 
 ---@type Zotero.Configuration
 local default_opts = {
+  library = '~/Zotero/library.json',
   zotero_db_path = '~/Zotero/zotero.sqlite',
   better_bibtex_db_path = '~/Zotero/better-bibtex.sqlite',
   zotero_storage_path = '~/Zotero/storage',
@@ -216,22 +220,33 @@ end
 
 ---Gets items from database
 ---@return table items Zotero bilbiography item
-local get_items = function(collection, library_type)
-  local success = database.connect(M.config)
-  if success then
-    return database.get_items(collection, library_type)
+local get_items = function(library)
+  library = vim.fs.abspath(library)
+  local file = io.open(library, 'r')
+  if file then
+    local lib_content = file:read '*all'
+    file:close()
+
+    local ok, items = pcall(vim.json.decode, lib_content)
+
+    if ok then
+      return items
+    else
+      vim.notify('[zotero] could not decode JSON.', vim.log.levels.ERROR)
+    end
   else
-    return {}
+    vim.notify('[zotero] Could not open ' .. library .. ' for reading', vim.log.levels.ERROR)
   end
 end
 
----Extract year for date entry
+---
+---Insert entry into references file
 ---@param entry table Citation entry to insert
 ---@param insert_key_fn function Function that formats citation entry
----@param locate_bib_fn function Functoin that locate references bib file
+---@param locate_bib_fn function Function that locate references CSL JSON file
 local insert_entry = function(entry, insert_key_fn, locate_bib_fn)
   -- Insert selected citation in file
-  local citekey = entry.value.citekey
+  local citekey = entry.value['citation-key']
   local insert_key = insert_key_fn(citekey)
   vim.api.nvim_put({ insert_key }, '', false, true)
 
@@ -249,33 +264,40 @@ local insert_entry = function(entry, insert_key_fn, locate_bib_fn)
   bib_path = vim.fn.expand(bib_path)
 
   -- Check if bib file exists at bib_path
-  local ok, lines = pcall(io.lines, bib_path)
-  if not ok then
+  local file = io.open(bib_path, 'r')
+  local bib_content = nil
+  local bib_items = {}
+  if file then
+    bib_content = file:read '*all'
+    file:close()
+    bib_items = vim.json.decode(bib_content)
+  else
     if vim.fn.confirm("Bibliography file missing. Create '" .. bib_path .. "'?", '&Yes\n&No', 1) == 1 then
-      vim.fn.writefile({}, bib_path)
-      lines = io.lines(bib_path)
+      vim.fn.writefile({}, bib_path) -- Create the file if it doesn't exist; don't need to open it now though, since we do below
     end
   end
 
   -- Check if citation has already been placed in bib file at bib_path
-  for line in lines do
-    if string.match(line, '^@') and string.match(line, citekey) then
+  for i = 1, table.maxn(bib_items) do
+    if bib_items[i]['citation-key'] == citekey then
       return
     end
   end
 
   -- Otherwise, append the entry to the bib file at bib_path
-  local bib_entry = bib.entry_to_bib_entry(entry)
-  local file = io.open(bib_path, 'a')
+  table.insert(bib_items, entry.value)
+  local file = io.open(bib_path, 'w')
   if file == nil then
     vim.notify('[zotero] Could not open ' .. bib_path .. ' for appending', vim.log.levels.ERROR)
     return
   end
-  file:write(bib_entry)
+  bib_content = vim.json.encode(bib_items)
+  file:write(bib_content)
   file:close()
   vim.print('wrote ' .. citekey .. ' to ' .. bib_path)
 end
 
+-- ...Then we just need to get cmp-pandoc-references working, which might actually require my rewriting it as well...
 ---Extract year for date entry
 ---@param date string Date to parse
 ---@return string year Year of date entry or ' ¿? ' is not found
@@ -290,33 +312,26 @@ end
 
 local function make_entry(pre_entry)
   -- Process entry
-  local creators = pre_entry.creators or {}
-  local author = creators[1] or {}
-  local last_name = author.lastName or 'NA'
-  local year = pre_entry.year or pre_entry.date or 'NA'
-  year = extract_year(year)
-  pre_entry.year = year
-
-  -- Check if entry has attachments
-  local options = get_attachment_options(pre_entry)
-  local empty_icon = ' '
-  local icon_tbl = { empty_icon, empty_icon, empty_icon }
-  for _, entry in ipairs(options) do
-    if entry.type == 'zotero' then
-      icon_tbl[1] = M.config.picker.with_icons and '' or 'Z'
-    elseif entry.type == 'doi' then
-      icon_tbl[2] = M.config.picker.with_icons and '󰖟' or 'D'
-    elseif entry.type == 'pdf' then
-      icon_tbl[3] = M.config.picker.with_icons and '󰈙' or 'P'
-    end
+  local authors = pre_entry.author or {}
+  local first_auth = authors[1] or {}
+  local family_name = first_auth.family or 'NA'
+  local year = pre_entry.issued
+  if year then
+    year = year['date-parts'][1][1]
+  else
+    year = 'NA'
   end
-  local icon = table.concat(icon_tbl, '')
+
+  -- Set icon by item type
+  -- NOTE: I want to add the icons back, corresponding to Zotero item types
+  -- rather than attachment types (since we're not really handling attachments
+  -- the same way now), but it's going to take more time than I want to spend now.
 
   -- Create display maker
   local displayer = entry_display.create {
     separator = ' ',
     items = {
-      { width = 3 },
+      -- { width = 3 },
       { width = 24, right_justify = true },
       { remaining = true },
     },
@@ -324,27 +339,31 @@ local function make_entry(pre_entry)
 
   local function make_display(_)
     return displayer {
-      { icon, M.config.picker.hlgroups.icons },
-      { last_name .. ', ' .. year, M.config.picker.hlgroups.author_year },
+      -- { icon, M.config.picker.hlgroups.icons },
+      { family_name .. ', ' .. year, M.config.picker.hlgroups.author_year },
       { pre_entry.title, M.config.picker.hlgroups.title },
     }
   end
 
   -- Return entry maker
-  local ordinal = string.format('%s %s %s %s', icon, last_name, year, pre_entry.title)
+  local ordinal = string.format('%s %s %s', family_name, year, pre_entry.title)
   return {
     value = pre_entry,
     display = make_display,
     ordinal = ordinal,
     preview_command = function(entry, bufnr)
-      local bib_entry = bib.entry_to_bib_entry(entry)
-      local lines = vim.split(bib_entry, '\n')
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-      vim.api.nvim_set_option_value('filetype', 'bibtex', { buf = bufnr })
+      local bib_entry = vim.json.encode(entry.value, { indent = '  ' })
+      -- Note indexing "value" here; I guess preview_command will be called on...the rest of the table? rather than pre_entry
+      -- Not 100% that the indent opt exists
+
+      -- local lines = vim.split(bib_entry, '\n')
+      -- vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+      vim.api.nvim_set_option_value('filetype', 'json', { buf = bufnr })
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { bib_entry })
+      conform.format { bufnr = bufnr, quiet = true } -- could specify formatters to not rely on ft
     end,
   }
 end
-
 ---Main entry point of the picker
 ---@param opts Zotero.Configuration User configuration
 M.picker = function(opts)
@@ -354,7 +373,7 @@ M.picker = function(opts)
     .new(opts, {
       prompt_title = 'Zotero library',
       finder = finders.new_table {
-        results = get_items(M.config.collection, M.config.library_type),
+        results = get_items(M.config.library),
         entry_maker = make_entry,
       },
       sorter = conf.generic_sorter(opts),
@@ -366,14 +385,9 @@ M.picker = function(opts)
           insert_entry(entry, ft_options.insert_key_formatter, ft_options.locate_bib)
         end)
         -- Update the mapping to open PDF or DOI
-        map('i', '<C-o>', function()
-          local entry = action_state.get_selected_entry()
-          open_attachment(entry.value)
-        end)
-        map('n', 'o', function()
-          local entry = action_state.get_selected_entry()
-          open_attachment(entry.value)
-        end)
+        -- I've deleted the code to do this, since I'm not dealing with PDF
+        -- attachments; however, this reminds me that we could be using this
+        -- to open follow a DOI number (or URL) if present.
         return true
       end,
     })
