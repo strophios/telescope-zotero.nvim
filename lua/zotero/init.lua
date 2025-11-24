@@ -310,6 +310,84 @@ local function extract_year(date)
   end
 end
 
+-- Remove newline & excessive whitespace
+local function clean(text)
+  if text then
+    text = text:gsub('\n', ' ')
+    return text:gsub('%s%s+', ' ')
+  else
+    return text
+  end
+end
+
+local function name_parse(name)
+  -- NOTE: add logic dealing with suffixes?
+  if name.literal then
+    return name.literal
+  elseif not name['non-dropping-particle'] then
+    return name.family
+  else
+    return name['non-dropping-particle'] .. ' ' .. name.family
+  end
+end
+
+local function author_parse(authors)
+  if not authors then
+    return ''
+  end
+
+  local parsed_auths = {}
+  for i = 1, table.maxn(authors) do
+    table.insert(parsed_auths, name_parse(authors[i]))
+  end
+
+  if table.maxn(parsed_auths) == 1 then
+    return parsed_auths[1]
+  elseif table.maxn(parsed_auths) == 2 then
+    return (parsed_auths[1] .. ' and ' .. parsed_auths[2])
+  elseif table.maxn(parsed_auths) == 3 then
+    return (parsed_auths[1] .. ', ' .. parsed_auths[2] .. ', and ' .. parsed_auths[3])
+  else
+    return (parsed_auths[1] .. ', ' .. parsed_auths[2] .. ', et al.')
+  end
+end
+
+local function date_parse(issued)
+  if not issued then
+    return ''
+  end
+
+  local parts = issued['date-parts']
+  return parts[1][1]
+end
+
+local function format_entry_for_display(entry)
+  local citekey = entry['citation-key'] or ''
+  local item_type = entry.type or ''
+  local title = clean(entry.title) or ''
+  local authors = clean(author_parse(entry.author)) or ''
+  local publication = clean(entry['container-title']) or clean(entry.publisher) or ''
+  local year = date_parse(entry.issued) or ''
+  local abstract = clean(entry.abstract) or '' -- Pretty sure that clean() does all the formatting I need here
+
+  -- title, authors, year, abstract, citation key?, type?, publisher (plus volume + issue)?, access date?, doi?
+  -- in a perfect world, being able to include standalone note text would be rad, but that doesn't get exported
+  -- by BetterBibTeX (at least not in CSL-JSON by default, but quite possibly not at all; it may not be in the
+  -- spec?)
+
+  local formatted = {
+    'citekey: ' .. citekey,
+    'type: ' .. item_type,
+    'title: ' .. title,
+    'author(s): ' .. authors,
+    'publisher: ' .. publication,
+    'year: ' .. year,
+    'abstract: ' .. abstract,
+  }
+
+  return formatted
+end
+
 local function make_entry(pre_entry)
   -- Process entry
   local authors = pre_entry.author or {}
@@ -352,18 +430,19 @@ local function make_entry(pre_entry)
     display = make_display,
     ordinal = ordinal,
     preview_command = function(entry, bufnr)
-      local bib_entry = vim.json.encode(entry.value, { indent = '  ' })
-      -- Note indexing "value" here; I guess preview_command will be called on...the rest of the table? rather than pre_entry
-      -- Not 100% that the indent opt exists
-
-      -- local lines = vim.split(bib_entry, '\n')
-      -- vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-      vim.api.nvim_set_option_value('filetype', 'json', { buf = bufnr })
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { bib_entry })
-      conform.format { bufnr = bufnr, quiet = true } -- could specify formatters to not rely on ft
+      vim.api.nvim_set_option_value('filetype', 'markdown', { buf = bufnr })
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, format_entry_for_display(entry.value))
+      -- Two notes: first, I was completely unable to get the Telescope preview window to line
+      -- by changing things here (e.g., adding vim.wo.wrap = true etc); I did eventually manage
+      -- it by using an autocommand in my config, but I don't know why that's the only thing
+      -- that worked. Second, I'm generally very happy with what's being displayed in the
+      -- preview and how, but it might be ideal to see if it's possible to pull summary level
+      -- notes from Zotero as well and it's maybe worth adding some more formatting (e.g., italics
+      -- for title or whatever).
     end,
   }
 end
+
 ---Main entry point of the picker
 ---@param opts Zotero.Configuration User configuration
 M.picker = function(opts)
