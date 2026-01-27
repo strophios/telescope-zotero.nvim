@@ -392,7 +392,7 @@ local function make_entry(pre_entry)
   -- Process entry
   local authors = pre_entry.author or {}
   local first_auth = authors[1] or {}
-  local family_name = first_auth.family or 'NA'
+  local family_name = first_auth.family or first_auth.literal or 'NA'
   local year = pre_entry.issued
   if year then
     year = year['date-parts'][1][1]
